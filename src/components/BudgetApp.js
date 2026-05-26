@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react'
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { supabase } from '../supabaseClient'
 import { PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip, Legend, ResponsiveContainer } from 'recharts'
 
@@ -53,6 +53,7 @@ export default function BudgetApp({ householdId, userId }) {
   const [currency, setCurrency] = useState("SEK")
   const [myName, setMyName] = useState("Me")
   const [members, setMembers] = useState([]) // [{user_id, full_name}]
+  const membersRef = useRef([])
 
   // Data state
   const [myIncome,  setMyInc]  = useState([])
@@ -78,6 +79,7 @@ export default function BudgetApp({ householdId, userId }) {
         const { data: profiles } = await supabase
           .from('profiles').select('id, full_name').in('id', ids)
         setMembers(profiles || [])
+        membersRef.current = profiles || []
       })
   }, [userId, householdId])
 
@@ -86,8 +88,17 @@ export default function BudgetApp({ householdId, userId }) {
   const otherName   = otherMember?.full_name || "Partner"
 
   // Income labels from current user's perspective
-  const myIncomeLabel    = `💵 My Income (${myName})`
-  const partnerIncLabel  = `👩 ${otherName}'s Income`
+  // Stamp owner ONLY on rows that truly have no owner yet (brand new rows)
+  // Uses a ref to track if we already stamped, so it only happens once per session
+  const stampedRef = useRef(false)
+  useEffect(() => {
+    if (myName === "Me" || otherName === "Partner") return
+    if (stampedRef.current) return
+    stampedRef.current = true
+    // Only fill in missing owners - NEVER overwrite existing ones
+    setMyInc(p => p.map(i => ({...i, owner: i.owner || myName})))
+    setWifeInc(p => p.map(i => ({...i, owner: i.owner || otherName})))
+  }, [myName, otherName]) // eslint-disable-line
 
   const loadData = useCallback(async () => {
     setLoaded(false)
@@ -101,9 +112,20 @@ export default function BudgetApp({ householdId, userId }) {
 
     if (data?.payload) {
       const p = data.payload
-      setMyInc(p.myIncome   || defaultMyIncome())
-      setWifeInc(p.wifeInc  || defaultWifeInc())
-      setExp(p.expenses     || defaultExpenses())
+      // New format: incomeByUser keyed by userId
+      if (p.incomeByUser) {
+        const myData = p.incomeByUser[userId] || defaultMyIncome()
+        // Find the other user's income (any key that isn't userId)
+        const otherKey = Object.keys(p.incomeByUser).find(k => k !== userId)
+        const otherData = otherKey ? p.incomeByUser[otherKey] : defaultWifeInc()
+        setMyInc(myData)
+        setWifeInc(otherData)
+      } else {
+        // Legacy fallback: old myIncome/wifeInc format
+        setMyInc(p.myIncome || defaultMyIncome())
+        setWifeInc(p.wifeInc || defaultWifeInc())
+      }
+      setExp(p.expenses || defaultExpenses())
     } else {
       setMyInc(defaultMyIncome())
       setWifeInc(defaultWifeInc())
@@ -343,94 +365,162 @@ export default function BudgetApp({ householdId, userId }) {
 
         {/* INCOME */}
         {tab==="income"&&<>
-          {/* Combined summary */}
+          {/* Combined banner */}
           <div style={{background:"linear-gradient(135deg,#0a2540,#0f3460)",border:"1px solid #1e3a5f",borderRadius:14,padding:"16px 22px",marginBottom:16,display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:12}}>
             <div>
               <div style={{fontSize:11,color:"#64748b",marginBottom:3}}>Total Household Income</div>
               <div style={{fontSize:24,fontWeight:700,color:"#38bdf8",fontFamily:"'DM Mono',monospace"}}>{fmt(combined)}</div>
             </div>
-            <div style={{fontSize:12,color:"#475569",fontStyle:"italic"}}>All sources combined</div>
+            <div style={{display:"flex",gap:20,flexWrap:"wrap"}}>
+              <div style={{textAlign:"right"}}>
+                <div style={{fontSize:11,color:"#64748b",marginBottom:2}}>{myName}</div>
+                <div style={{fontSize:15,fontWeight:700,color:"#10b981",fontFamily:"'DM Mono',monospace"}}>{fmt(totalMy)}</div>
+              </div>
+              <div style={{width:1,background:"#1e3a5f"}}/>
+              <div style={{textAlign:"right"}}>
+                <div style={{fontSize:11,color:"#64748b",marginBottom:2}}>{otherName}</div>
+                <div style={{fontSize:15,fontWeight:700,color:"#a78bfa",fontFamily:"'DM Mono',monospace"}}>{fmt(totalWife)}</div>
+              </div>
+            </div>
           </div>
 
-          <div style={{background:"#0f1f38",border:"1px solid #1e3a5f",borderRadius:14,overflow:"hidden"}}>
-            <div style={{padding:"12px 18px",borderBottom:"1px solid #1e3a5f",background:"#071a10",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-              <span style={{fontWeight:700,color:"#10b981",fontSize:14}}>💵 All Income Sources</span>
-              <span style={{fontSize:11,color:"#475569"}}>Salary, benefits, child support — all in one place</span>
-            </div>
+          {/* Two tabs */}
+          <div style={{display:"flex",gap:6,marginBottom:14}}>
+            {[[`mine`,`💵 ${myName}`],[`wife`,`👩 ${otherName}`]].map(([id,label])=>(
+              <button key={id} onClick={()=>setIncTab(id)}
+                style={{padding:"8px 18px",border:`1px solid ${incTab===id?"#1e3a5f":"transparent"}`,cursor:"pointer",fontFamily:"inherit",fontSize:13,fontWeight:600,borderRadius:8,background:incTab===id?"#1e3a5f":"transparent",color:incTab===id?"#93c5fd":"#475569",transition:"all .2s"}}>
+                {label}
+              </button>
+            ))}
+          </div>
 
-            {/* Column headers */}
-            <div style={{display:"grid",gridTemplateColumns:"1fr 150px 140px 36px",gap:8,padding:"8px 18px",background:"#070d1a",borderBottom:"1px solid #1e3a5f"}}>
-              {["Description","Type","Amount",""].map((h,i)=>(
-                <div key={i} style={{fontSize:10,fontWeight:600,color:"#334155",textAlign:i===2?"right":"left"}}>{h}</div>
-              ))}
-            </div>
-
-            {/* All rows merged */}
-            {[...myIncome.map(i=>({...i,_src:"my"})),...wifeInc.map(i=>({...i,_src:"wife"}))].map((inc)=>{
-              const isMyInc = inc._src==="my"
-              const realIdx = isMyInc ? myIncome.findIndex(i=>i.id===inc.id) : wifeInc.findIndex(i=>i.id===inc.id)
-              return(
-                <div key={inc.id} className="row" style={{display:"grid",gridTemplateColumns:"1fr 150px 140px 36px",gap:8,alignItems:"center",padding:"10px 18px",borderBottom:"1px solid #0a1628"}}>
-                  <input value={inc.name}
-                    onChange={e=>isMyInc
-                      ? setMyInc(p=>p.map((i,ii)=>ii!==realIdx?i:{...i,name:e.target.value}))
-                      : setWifeInc(p=>p.map((i,ii)=>ii!==realIdx?i:{...i,name:e.target.value}))}
-                    style={{background:"transparent",border:"none",outline:"none",fontFamily:"inherit",fontSize:13,color:"#e2e8f0",width:"100%"}}/>
-                  <div style={{fontSize:11,padding:"3px 8px",borderRadius:99,textAlign:"center",
-                    background:isMyInc?"#071a10":"#130a2a",
-                    color:isMyInc?"#10b981":"#a78bfa",
-                    border:`1px solid ${isMyInc?"#10b98133":"#a78bfa33"}`}}>
-                    {isMyInc ? myName : "Household"}
-                  </div>
+          {/* MY INCOME TAB */}
+          {incTab==="mine"&&(
+            <div style={{background:"#0f1f38",border:"1px solid #1e3a5f",borderRadius:14,overflow:"hidden"}}>
+              <div style={{padding:"12px 18px",borderBottom:"1px solid #1e3a5f",background:"#071a10"}}>
+                <span style={{fontWeight:700,color:"#10b981",fontSize:14}}>💵 {myName}'s Income</span>
+              </div>
+              <div style={{display:"grid",gridTemplateColumns:"1fr 150px 36px",gap:8,padding:"8px 18px",background:"#070d1a",borderBottom:"1px solid #1e3a5f"}}>
+                {["Description","Amount",""].map((h,i)=>(
+                  <div key={i} style={{fontSize:10,fontWeight:600,color:"#334155",textAlign:i===1?"right":"left"}}>{h}</div>
+                ))}
+              </div>
+              {myIncome.map((inc,idx)=>(
+                <div key={inc.id} className="row" style={{display:"grid",gridTemplateColumns:"1fr 150px 36px",gap:8,alignItems:"center",padding:"10px 18px",borderBottom:"1px solid #0a1628"}}>
+                  <input value={inc.name} onChange={e=>setMyInc(p=>p.map((i,ii)=>ii!==idx?i:{...i,name:e.target.value}))}
+                    style={{background:"transparent",border:"none",outline:"none",fontFamily:"inherit",fontSize:13,color:"#e2e8f0"}}/>
                   <div style={{background:"#070d1a",border:"1px solid #1e3a5f",borderRadius:8,padding:"5px 8px",display:"flex",gap:4,alignItems:"center"}}>
                     <span style={{color:"#334155",fontSize:10,flexShrink:0}}>{currSymbol}</span>
-                    <NInput value={inc.amount} onChange={v=>isMyInc
-                      ? setMyInc(p=>p.map((i,ii)=>ii!==realIdx?i:{...i,amount:v}))
-                      : setWifeInc(p=>p.map((i,ii)=>ii!==realIdx?i:{...i,amount:v}))}/>
+                    <NInput value={inc.amount} onChange={v=>setMyInc(p=>p.map((i,ii)=>ii!==idx?i:{...i,amount:v}))}/>
                   </div>
-                  <button onClick={()=>isMyInc
-                      ? setMyInc(p=>p.filter((_,ii)=>ii!==realIdx))
-                      : setWifeInc(p=>p.filter((_,ii)=>ii!==realIdx))}
+                  <button onClick={()=>setMyInc(p=>p.filter((_,ii)=>ii!==idx))}
                     style={{background:"#2d0a0f",border:"1px solid #f43f5e66",borderRadius:6,color:"#f43f5e",cursor:"pointer",fontSize:15,padding:"3px 8px",fontWeight:700}}
                     onMouseOver={e=>e.target.style.background="#4c0519"} onMouseOut={e=>e.target.style.background="#2d0a0f"}>×</button>
                 </div>
-              )
-            })}
-
-            {/* Add new income row */}
-            <div style={{display:"flex",gap:8,padding:"10px 18px",borderTop:"1px solid #1e3a5f",background:"#070d1a",flexWrap:"wrap"}}>
-              <select id="newIncType"
-                style={{background:"#0f1f38",color:"#93c5fd",border:"1px solid #1e3a5f",borderRadius:8,padding:"7px 10px",fontFamily:"inherit",fontSize:12,cursor:"pointer",flexShrink:0}}>
-                <option value="my">{myName} (Personal)</option>
-                <option value="wife">Household / Benefit</option>
-              </select>
-              <input id="newIncName" placeholder="e.g. Salary, Barnbidrag, Child Support, Rent income…"
-                style={{flex:1,minWidth:120,background:"#0a1628",border:"1px dashed #1e3a5f",borderRadius:8,padding:"7px 10px",fontFamily:"inherit",fontSize:12,color:"#94a3b8",outline:"none"}}
-                onKeyDown={e=>{
-                  if(e.key!=="Enter") return
-                  const nm=e.target.value.trim(); if(!nm) return
-                  const tp=document.getElementById("newIncType").value
-                  if(tp==="my") setMyInc(p=>[...p,{id:Date.now(),name:nm,amount:0}])
-                  else setWifeInc(p=>[...p,{id:Date.now(),name:nm,amount:0}])
-                  e.target.value=""
-                }}/>
-              <button onClick={()=>{
-                  const nm=document.getElementById("newIncName").value.trim(); if(!nm) return
-                  const tp=document.getElementById("newIncType").value
-                  if(tp==="my") setMyInc(p=>[...p,{id:Date.now(),name:nm,amount:0}])
-                  else setWifeInc(p=>[...p,{id:Date.now(),name:nm,amount:0}])
-                  document.getElementById("newIncName").value=""
-                }}
-                style={{background:"#10b981",color:"#fff",border:"none",borderRadius:8,padding:"7px 16px",fontFamily:"inherit",fontSize:12,fontWeight:600,cursor:"pointer",flexShrink:0}}>
-                + Add
-              </button>
+              ))}
+              {/* Add row with preset dropdown */}
+              <div style={{display:"flex",gap:8,padding:"10px 18px",borderTop:"1px solid #1e3a5f",background:"#070d1a",flexWrap:"wrap"}}>
+                <select id="myIncPreset"
+                  style={{background:"#0f1f38",color:"#93c5fd",border:"1px solid #1e3a5f",borderRadius:8,padding:"7px 10px",fontFamily:"inherit",fontSize:12,cursor:"pointer",flexShrink:0}}
+                  onChange={e=>{
+                    if(e.target.value==="custom") return
+                    setMyInc(p=>[...p,{id:Date.now(),name:e.target.value,amount:0}])
+                    e.target.value="custom"
+                  }}>
+                  <option value="custom">+ Pick or type below</option>
+                  <option value="Monthly Salary">Monthly Salary</option>
+                  <option value="Freelance / Side Income">Freelance / Side Income</option>
+                  <option value="Rental Income">Rental Income</option>
+                  <option value="Business Income">Business Income</option>
+                  <option value="Pension">Pension</option>
+                  <option value="Other Income">Other Income</option>
+                </select>
+                <input id="myIncCustom" placeholder="Or type custom name…"
+                  style={{flex:1,minWidth:100,background:"#0a1628",border:"1px dashed #1e3a5f",borderRadius:8,padding:"7px 10px",fontFamily:"inherit",fontSize:12,color:"#94a3b8",outline:"none"}}
+                  onKeyDown={e=>{
+                    if(e.key!=="Enter") return
+                    const nm=e.target.value.trim(); if(!nm) return
+                    setMyInc(p=>[...p,{id:Date.now(),name:nm,amount:0}])
+                    e.target.value=""
+                  }}/>
+                <button onClick={()=>{
+                    const nm=document.getElementById("myIncCustom").value.trim(); if(!nm) return
+                    setMyInc(p=>[...p,{id:Date.now(),name:nm,amount:0}])
+                    document.getElementById("myIncCustom").value=""
+                  }}
+                  style={{background:"#10b981",color:"#fff",border:"none",borderRadius:8,padding:"7px 14px",fontFamily:"inherit",fontSize:12,fontWeight:600,cursor:"pointer",flexShrink:0}}>+ Add</button>
+              </div>
+              <div style={{padding:"12px 18px",display:"flex",justifyContent:"space-between",background:"#071a10"}}>
+                <span style={{fontWeight:700,color:"#10b981"}}>{myName}'s Total</span>
+                <span style={{fontWeight:700,color:"#10b981",fontFamily:"'DM Mono',monospace",fontSize:16}}>{fmt(totalMy)}</span>
+              </div>
             </div>
+          )}
 
-            <div style={{padding:"12px 18px",display:"flex",justifyContent:"space-between",background:"#071a10"}}>
-              <span style={{fontWeight:700,color:"#10b981"}}>Total Combined Income</span>
-              <span style={{fontWeight:700,color:"#10b981",fontFamily:"'DM Mono',monospace",fontSize:16}}>{fmt(combined)}</span>
+          {/* PARTNER INCOME TAB */}
+          {incTab==="wife"&&(
+            <div style={{background:"#0f1f38",border:"1px solid #1e3a5f",borderRadius:14,overflow:"hidden"}}>
+              <div style={{padding:"12px 18px",borderBottom:"1px solid #1e3a5f",background:"#130a2a"}}>
+                <span style={{fontWeight:700,color:"#a78bfa",fontSize:14}}>👩 {otherName}'s Income</span>
+              </div>
+              <div style={{display:"grid",gridTemplateColumns:"1fr 150px 36px",gap:8,padding:"8px 18px",background:"#070d1a",borderBottom:"1px solid #1e3a5f"}}>
+                {["Description","Amount",""].map((h,i)=>(
+                  <div key={i} style={{fontSize:10,fontWeight:600,color:"#334155",textAlign:i===1?"right":"left"}}>{h}</div>
+                ))}
+              </div>
+              {wifeInc.map((inc,idx)=>(
+                <div key={inc.id} className="row" style={{display:"grid",gridTemplateColumns:"1fr 150px 36px",gap:8,alignItems:"center",padding:"10px 18px",borderBottom:"1px solid #0a1628"}}>
+                  <input value={inc.name} onChange={e=>setWifeInc(p=>p.map((i,ii)=>ii!==idx?i:{...i,name:e.target.value}))}
+                    style={{background:"transparent",border:"none",outline:"none",fontFamily:"inherit",fontSize:13,color:"#e2e8f0"}}/>
+                  <div style={{background:"#070d1a",border:"1px solid #1e3a5f",borderRadius:8,padding:"5px 8px",display:"flex",gap:4,alignItems:"center"}}>
+                    <span style={{color:"#334155",fontSize:10,flexShrink:0}}>{currSymbol}</span>
+                    <NInput value={inc.amount} onChange={v=>setWifeInc(p=>p.map((i,ii)=>ii!==idx?i:{...i,amount:v}))}/>
+                  </div>
+                  <button onClick={()=>setWifeInc(p=>p.filter((_,ii)=>ii!==idx))}
+                    style={{background:"#2d0a0f",border:"1px solid #f43f5e66",borderRadius:6,color:"#f43f5e",cursor:"pointer",fontSize:15,padding:"3px 8px",fontWeight:700}}
+                    onMouseOver={e=>e.target.style.background="#4c0519"} onMouseOut={e=>e.target.style.background="#2d0a0f"}>×</button>
+                </div>
+              ))}
+              {/* Add row with preset dropdown */}
+              <div style={{display:"flex",gap:8,padding:"10px 18px",borderTop:"1px solid #1e3a5f",background:"#070d1a",flexWrap:"wrap"}}>
+                <select id="wifeIncPreset"
+                  style={{background:"#0f1f38",color:"#a78bfa",border:"1px solid #1e3a5f",borderRadius:8,padding:"7px 10px",fontFamily:"inherit",fontSize:12,cursor:"pointer",flexShrink:0}}
+                  onChange={e=>{
+                    if(e.target.value==="custom") return
+                    setWifeInc(p=>[...p,{id:Date.now(),name:e.target.value,amount:0}])
+                    e.target.value="custom"
+                  }}>
+                  <option value="custom">+ Pick or type below</option>
+                  <option value="Monthly Salary">Monthly Salary</option>
+                  <option value="Barnbidrag (Child Benefit)">Barnbidrag (Child Benefit)</option>
+                  <option value="Child Support">Child Support</option>
+                  <option value="Housing Benefit (Bostadsbidrag)">Housing Benefit</option>
+                  <option value="Social Benefit">Social Benefit</option>
+                  <option value="Freelance / Side Income">Freelance / Side Income</option>
+                  <option value="Pension">Pension</option>
+                  <option value="Other Income">Other Income</option>
+                </select>
+                <input id="wifeIncCustom" placeholder="Or type custom name…"
+                  style={{flex:1,minWidth:100,background:"#0a1628",border:"1px dashed #1e3a5f",borderRadius:8,padding:"7px 10px",fontFamily:"inherit",fontSize:12,color:"#94a3b8",outline:"none"}}
+                  onKeyDown={e=>{
+                    if(e.key!=="Enter") return
+                    const nm=e.target.value.trim(); if(!nm) return
+                    setWifeInc(p=>[...p,{id:Date.now(),name:nm,amount:0}])
+                    e.target.value=""
+                  }}/>
+                <button onClick={()=>{
+                    const nm=document.getElementById("wifeIncCustom").value.trim(); if(!nm) return
+                    setWifeInc(p=>[...p,{id:Date.now(),name:nm,amount:0}])
+                    document.getElementById("wifeIncCustom").value=""
+                  }}
+                  style={{background:"#a78bfa",color:"#fff",border:"none",borderRadius:8,padding:"7px 14px",fontFamily:"inherit",fontSize:12,fontWeight:600,cursor:"pointer",flexShrink:0}}>+ Add</button>
+              </div>
+              <div style={{padding:"12px 18px",display:"flex",justifyContent:"space-between",background:"#130a2a"}}>
+                <span style={{fontWeight:700,color:"#a78bfa"}}>{otherName}'s Total</span>
+                <span style={{fontWeight:700,color:"#a78bfa",fontFamily:"'DM Mono',monospace",fontSize:16}}>{fmt(totalWife)}</span>
+              </div>
             </div>
-          </div>
+          )}
         </>}
 
         {/* EXPENSES */}
