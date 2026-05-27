@@ -1,8 +1,31 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, Component } from 'react'
 import { supabase } from './supabaseClient'
 import Auth from './components/Auth'
 import BudgetApp from './components/BudgetApp'
 import HouseholdInfo from './components/HouseholdInfo'
+
+
+class ErrorBoundary extends Component {
+  constructor(props) { super(props); this.state = { error: null } }
+  static getDerivedStateFromError(error) { return { error } }
+  render() {
+    if (this.state.error) {
+      return (
+        <div style={{minHeight:'100vh',background:'#070d1a',display:'flex',alignItems:'center',justifyContent:'center',flexDirection:'column',gap:16,padding:20,fontFamily:'system-ui',color:'#e2e8f0'}}>
+          <div style={{fontSize:32}}>⚠️</div>
+          <div style={{fontSize:16,fontWeight:700}}>Something went wrong</div>
+          <div style={{fontSize:12,color:'#f43f5e',background:'#1a0a0f',padding:'12px 16px',borderRadius:8,maxWidth:500,wordBreak:'break-all'}}>
+            {this.state.error.toString()}
+          </div>
+          <button onClick={()=>window.location.reload()} style={{background:'#4F46E5',color:'#fff',border:'none',borderRadius:8,padding:'8px 20px',cursor:'pointer',fontFamily:'inherit'}}>
+            Reload
+          </button>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
 
 export default function App() {
   const [session,     setSession]     = useState(null)
@@ -72,9 +95,11 @@ export default function App() {
   )
 
   return (
+    <ErrorBoundary>
     <div style={{background:"#070d1a",minHeight:"100vh"}}>
       <HouseholdInfo householdId={householdId} onSignOut={signOut} />
       <BudgetApp householdId={householdId} userId={session.user.id} />
     </div>
+    </ErrorBoundary>
   )
 }

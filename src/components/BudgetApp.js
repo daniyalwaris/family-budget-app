@@ -5,17 +5,19 @@ import { PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip, Legend, Resp
 const MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"]
 
 const CAT_META = [
-  { id:"housing",       icon:"🏠", name:"Housing",              color:"#4F46E5" },
-  { id:"car",           icon:"🚗", name:"Car & Transport",       color:"#0891B2" },
-  { id:"subscriptions", icon:"📱", name:"Subscriptions",         color:"#7C3AED" },
-  { id:"groceries",     icon:"🛒", name:"Groceries & Food",      color:"#059669" },
-  { id:"utilities",     icon:"⚡", name:"Utilities",              color:"#D97706" },
-  { id:"loans",         icon:"💳", name:"Loans / Installments",  color:"#DC2626" },
-  { id:"entertainment", icon:"🎉", name:"Entertainment",         color:"#EC4899" },
-  { id:"medical",       icon:"🏥", name:"Medical",               color:"#10B981" },
-  { id:"savings",       icon:"💰", name:"Savings / Investments", color:"#6366F1" },
-  { id:"social",        icon:"🤝", name:"Social Benefits (used)",color:"#8B5CF6" },
-  { id:"other",         icon:"📦", name:"Other",                 color:"#64748B" },
+  { id:"housing",       icon:"🏠", name:"Housing",                    color:"#4F46E5" },
+  { id:"car",           icon:"🚗", name:"Car & Transport",             color:"#0891B2" },
+  { id:"insurance",     icon:"🛡️", name:"Insurance",                   color:"#0E7490" },
+  { id:"subscriptions", icon:"📱", name:"Subscriptions & Mobile",      color:"#7C3AED" },
+  { id:"groceries",     icon:"🛒", name:"Groceries & Food",            color:"#059669" },
+  { id:"utilities",     icon:"⚡", name:"Utilities",                    color:"#D97706" },
+  { id:"loans",         icon:"💳", name:"Loans / Installments",        color:"#DC2626" },
+  { id:"school",        icon:"🎓", name:"School & Education",          color:"#F59E0B" },
+  { id:"entertainment", icon:"🎉", name:"Entertainment",               color:"#EC4899" },
+  { id:"medical",       icon:"🏥", name:"Medical",                     color:"#10B981" },
+  { id:"savings",       icon:"💰", name:"Savings / Investments",       color:"#6366F1" },
+  { id:"social",        icon:"🤝", name:"Social Benefits (used)",      color:"#8B5CF6" },
+  { id:"other",         icon:"📦", name:"Other",                       color:"#64748B" },
 ]
 
 const CURRENCIES = [
@@ -45,15 +47,30 @@ export default function BudgetApp({ householdId, userId }) {
   const now = new Date()
   const [month, setMonth]   = useState(now.getMonth())
   const [year,  setYear]    = useState(now.getFullYear())
-  const [tab,   setTab]     = useState("dashboard")
+  // Persist active tab in URL hash
+  const getTabFromHash = () => {
+    const hash = window.location.hash.replace('#','').split('|')[0]
+    return ['dashboard','income','expenses','charts'].includes(hash) ? hash : 'dashboard'
+  }
+  const [tab, setTabState] = useState(getTabFromHash)
+  const setTab = (t) => {
+    setTabState(t)
+    window.location.hash = t
+  }
+  useEffect(() => {
+    const onHash = () => setTabState(getTabFromHash())
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [])
   const [incTab,setIncTab]  = useState("mine")
-  const [openCat,setOpen]   = useState(null)
+  const [openCats, setOpenCats] = useState(new Set())
   const [newName,setNew]    = useState("")
   const [saving, setSaving] = useState(false)
   const [currency, setCurrency] = useState("SEK")
   const [myName, setMyName] = useState("Me")
   const [members, setMembers] = useState([]) // [{user_id, full_name}]
   const membersRef = useRef([])
+  const [membersLoaded, setMembersLoaded] = useState(false)
 
   // Data state
   const [myIncome,  setMyInc]  = useState([])
@@ -80,6 +97,8 @@ export default function BudgetApp({ householdId, userId }) {
           .from('profiles').select('id, full_name').in('id', ids)
         setMembers(profiles || [])
         membersRef.current = profiles || []
+        // Trigger income reload now that we know member IDs
+        setMembersLoaded(true)
       })
   }, [userId, householdId])
 
@@ -117,40 +136,67 @@ export default function BudgetApp({ householdId, userId }) {
         const myData = p.incomeByUser[userId] || defaultMyIncome()
         // Find the other user's income (any key that isn't userId)
         const otherKey = Object.keys(p.incomeByUser).find(k => k !== userId)
-        const otherData = otherKey ? p.incomeByUser[otherKey] : defaultWifeInc()
+        const otherData = otherKey ? p.incomeByUser[otherKey] : []
         setMyInc(myData)
         setWifeInc(otherData)
       } else {
-        // Legacy fallback: old myIncome/wifeInc format
-        setMyInc(p.myIncome || defaultMyIncome())
-        setWifeInc(p.wifeInc || defaultWifeInc())
+        // Legacy format: positional data exists but not keyed by userId
+        // We can't reliably determine ownership, so start fresh for each user
+        setMyInc(defaultMyIncome())
+        setWifeInc([])
       }
       setExp(p.expenses || defaultExpenses())
     } else {
       setMyInc(defaultMyIncome())
-      setWifeInc(defaultWifeInc())
+      setWifeInc([])
       setExp(defaultExpenses())
     }
     setLoaded(true)
-  }, [householdId, month, year])
+  }, [householdId, month, year, userId])
 
   useEffect(() => { loadData() }, [loadData])
+
+  // Re-run loadData once members are known so wifeInc loads correctly
+  useEffect(() => {
+    if (!membersLoaded) return
+    loadData()
+  }, [membersLoaded]) // eslint-disable-line
 
   useEffect(() => {
     if (!loaded) return
     const timer = setTimeout(async () => {
       setSaving(true)
       const period = `${year}-${String(month+1).padStart(2,'0')}`
+
+      // Step 1: Read current saved payload so we don't overwrite other user's income
+      const { data: existing } = await supabase
+        .from('budget_data')
+        .select('payload')
+        .eq('household_id', householdId)
+        .eq('period', period)
+        .single()
+
+      // Step 2: Merge - only update MY slice, preserve everyone else's
+      const existingPayload = existing?.payload || {}
+      const existingIncomeByUser = existingPayload.incomeByUser || {}
+      const newIncomeByUser = { ...existingIncomeByUser, [userId]: myIncome }
+
+      // Step 3: Save merged payload
       await supabase.from('budget_data').upsert({
         household_id: householdId,
         period,
-        payload: { myIncome, wifeInc, expenses },
+        payload: {
+          ...existingPayload,
+          incomeByUser: newIncomeByUser,
+          expenses,
+        },
         updated_at: new Date().toISOString(),
       }, { onConflict: 'household_id,period' })
+
       setSaving(false)
     }, 1200)
     return () => clearTimeout(timer)
-  }, [myIncome, wifeInc, expenses, month, year, householdId, loaded])
+  }, [myIncome, expenses, month, year, householdId, loaded, userId]) // wifeInc intentionally excluded - partner saves their own data
 
   const fmt = useMemo(() => makeFmt(currency), [currency])
   const currSymbol = useMemo(() => {
@@ -161,7 +207,7 @@ export default function BudgetApp({ householdId, userId }) {
   const totalMy   = useMemo(()=>myIncome.reduce((s,i)=>s+i.amount,0),[myIncome])
   const totalWife = useMemo(()=>wifeInc.reduce((s,i)=>s+i.amount,0),[wifeInc])
   const combined  = totalMy + totalWife
-  const allItems  = useMemo(()=>Object.values(expenses).flat(),[expenses])
+  const allItems  = useMemo(()=>Object.values(expenses).flat().filter(Boolean),[expenses])
   const totalExp  = useMemo(()=>allItems.reduce((s,i)=>s+i.amount,0),[allItems])
   const totalPaid = useMemo(()=>allItems.filter(i=>i.paid).reduce((s,i)=>s+i.amount,0),[allItems])
   const totalLeft = totalExp - totalPaid
@@ -169,13 +215,13 @@ export default function BudgetApp({ householdId, userId }) {
   const paidPct   = totalExp>0 ? Math.round(totalPaid/totalExp*100) : 0
 
   function updItem(catId,idx,field,val){ setExp(p=>({ ...p, [catId]: p[catId].map((it,i)=>i!==idx?it:{...it,[field]:val}) })) }
-  function addItem(catId){ if(!newName.trim()) return; setExp(p=>({ ...p, [catId]: [...(p[catId]||[]), {id:Date.now(),name:newName.trim(),budget:0,amount:0,paid:false}] })); setNew("") }
+  function addItem(catId){ if(!newName.trim()) return; setExp(p=>({ ...p, [catId]: [...(p[catId]||[]), {id:Date.now(),name:newName.trim(),amount:0,paid:false}] })); setNew("") }
   function delItem(catId,idx){ setExp(p=>({ ...p, [catId]: p[catId].filter((_,i)=>i!==idx) })) }
 
   const barData = CAT_META.map(c=>{
-    const items = expenses[c.id]||[]
-    return { name:c.icon+" "+c.name.split(" ").slice(0,2).join(" "), Budget:items.reduce((s,i)=>s+i.budget,0), Spent:items.reduce((s,i)=>s+i.amount,0) }
-  }).filter(d=>d.Budget>0||d.Spent>0)
+    const items = (expenses[c.id]||[]).filter(Boolean)
+    return { name:c.icon+" "+c.name.split(" ").slice(0,2).join(" "), Spent:items.reduce((s,i)=>s+i.amount,0) }
+  }).filter(d=>d.Spent>0)
 
   const pieData = [{name:"Paid",value:totalPaid},{name:"Remaining",value:totalLeft}].filter(d=>d.value>0)
 
@@ -288,20 +334,18 @@ export default function BudgetApp({ householdId, userId }) {
               <span style={{fontSize:11,color:"#475569"}}>Spent / Budget</span>
             </div>
             {CAT_META.map(cat=>{
-              const items=expenses[cat.id]||[]
+              const items=(expenses[cat.id]||[]).filter(Boolean)
               const sp=items.reduce((s,i)=>s+i.amount,0)
-              const bu=items.reduce((s,i)=>s+i.budget,0)
               const pa=items.filter(i=>i.paid).reduce((s,i)=>s+i.amount,0)
-              const pct=bu>0?Math.min(100,Math.round(sp/bu*100)):sp>0?100:0
-              if(sp===0&&bu===0) return null
+              if(sp===0) return null
               return(
                 <div key={cat.id} style={{padding:"12px 18px",borderBottom:"1px solid #0a1628"}}>
                   <div style={{display:"flex",justifyContent:"space-between",marginBottom:5,fontSize:13}}>
                     <span style={{fontWeight:600}}>{cat.icon} {cat.name}</span>
-                    <span style={{color:"#64748b",fontFamily:"'DM Mono',monospace",fontSize:12}}>{fmt(sp)}{bu>0?" / "+fmt(bu):""}</span>
+                    <span style={{color:"#64748b",fontFamily:"'DM Mono',monospace",fontSize:12}}>{fmt(sp)}</span>
                   </div>
                   <div style={{background:"#0a1628",borderRadius:99,height:5,overflow:"hidden"}}>
-                    <div style={{width:`${pct}%`,height:"100%",background:cat.color,borderRadius:99,transition:"width .4s"}}/>
+                    <div style={{width:sp>0?"100%":"0%",height:"100%",background:cat.color,borderRadius:99}}/>
                   </div>
                   {pa>0&&<div style={{fontSize:10,color:"#334155",marginTop:3}}>✅ {fmt(pa)} paid · ⏳ {fmt(sp-pa)} left</div>}
                 </div>
@@ -405,6 +449,11 @@ export default function BudgetApp({ householdId, userId }) {
                   <div key={i} style={{fontSize:10,fontWeight:600,color:"#334155",textAlign:i===1?"right":"left"}}>{h}</div>
                 ))}
               </div>
+              {myIncome.length===0 && (
+                <div style={{padding:"24px",textAlign:"center",color:"#334155",fontSize:13}}>
+                  No income added yet — use the dropdown below to add your first entry.
+                </div>
+              )}
               {myIncome.map((inc,idx)=>(
                 <div key={inc.id} className="row" style={{display:"grid",gridTemplateColumns:"1fr 150px 36px",gap:8,alignItems:"center",padding:"10px 18px",borderBottom:"1px solid #0a1628"}}>
                   <input value={inc.name} onChange={e=>setMyInc(p=>p.map((i,ii)=>ii!==idx?i:{...i,name:e.target.value}))}
@@ -423,13 +472,18 @@ export default function BudgetApp({ householdId, userId }) {
                 <select id="myIncPreset"
                   style={{background:"#0f1f38",color:"#93c5fd",border:"1px solid #1e3a5f",borderRadius:8,padding:"7px 10px",fontFamily:"inherit",fontSize:12,cursor:"pointer",flexShrink:0}}
                   onChange={e=>{
-                    if(e.target.value==="custom") return
-                    setMyInc(p=>[...p,{id:Date.now(),name:e.target.value,amount:0}])
-                    e.target.value="custom"
+                    const val = e.target.value
+                    if(!val || val==="__placeholder__") return
+                    setMyInc(p=>[...p,{id:Date.now(),name:val,amount:0}])
+                    e.target.value="__placeholder__"
                   }}>
-                  <option value="custom">+ Pick or type below</option>
+                  <option value="__placeholder__">+ Pick or type below</option>
                   <option value="Monthly Salary">Monthly Salary</option>
                   <option value="Freelance / Side Income">Freelance / Side Income</option>
+                  <option value="Barnbidrag (Child Benefit)">Barnbidrag (Child Benefit)</option>
+                  <option value="Child Support">Child Support</option>
+                  <option value="Housing Benefit (Bostadsbidrag)">Housing Benefit (Bostadsbidrag)</option>
+                  <option value="Social Benefit">Social Benefit</option>
                   <option value="Rental Income">Rental Income</option>
                   <option value="Business Income">Business Income</option>
                   <option value="Pension">Pension</option>
@@ -457,64 +511,33 @@ export default function BudgetApp({ householdId, userId }) {
             </div>
           )}
 
-          {/* PARTNER INCOME TAB */}
+          {/* PARTNER INCOME TAB — READ ONLY */}
           {incTab==="wife"&&(
             <div style={{background:"#0f1f38",border:"1px solid #1e3a5f",borderRadius:14,overflow:"hidden"}}>
-              <div style={{padding:"12px 18px",borderBottom:"1px solid #1e3a5f",background:"#130a2a"}}>
+              <div style={{padding:"12px 18px",borderBottom:"1px solid #1e3a5f",background:"#130a2a",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
                 <span style={{fontWeight:700,color:"#a78bfa",fontSize:14}}>👩 {otherName}'s Income</span>
+                <span style={{fontSize:11,color:"#475569",fontStyle:"italic"}}>🔒 {otherName} manages this</span>
               </div>
-              <div style={{display:"grid",gridTemplateColumns:"1fr 150px 36px",gap:8,padding:"8px 18px",background:"#070d1a",borderBottom:"1px solid #1e3a5f"}}>
-                {["Description","Amount",""].map((h,i)=>(
-                  <div key={i} style={{fontSize:10,fontWeight:600,color:"#334155",textAlign:i===1?"right":"left"}}>{h}</div>
-                ))}
-              </div>
-              {wifeInc.map((inc,idx)=>(
-                <div key={inc.id} className="row" style={{display:"grid",gridTemplateColumns:"1fr 150px 36px",gap:8,alignItems:"center",padding:"10px 18px",borderBottom:"1px solid #0a1628"}}>
-                  <input value={inc.name} onChange={e=>setWifeInc(p=>p.map((i,ii)=>ii!==idx?i:{...i,name:e.target.value}))}
-                    style={{background:"transparent",border:"none",outline:"none",fontFamily:"inherit",fontSize:13,color:"#e2e8f0"}}/>
-                  <div style={{background:"#070d1a",border:"1px solid #1e3a5f",borderRadius:8,padding:"5px 8px",display:"flex",gap:4,alignItems:"center"}}>
-                    <span style={{color:"#334155",fontSize:10,flexShrink:0}}>{currSymbol}</span>
-                    <NInput value={inc.amount} onChange={v=>setWifeInc(p=>p.map((i,ii)=>ii!==idx?i:{...i,amount:v}))}/>
-                  </div>
-                  <button onClick={()=>setWifeInc(p=>p.filter((_,ii)=>ii!==idx))}
-                    style={{background:"#2d0a0f",border:"1px solid #f43f5e66",borderRadius:6,color:"#f43f5e",cursor:"pointer",fontSize:15,padding:"3px 8px",fontWeight:700}}
-                    onMouseOver={e=>e.target.style.background="#4c0519"} onMouseOut={e=>e.target.style.background="#2d0a0f"}>×</button>
+              {wifeInc.length===0 ? (
+                <div style={{padding:"30px",textAlign:"center",color:"#334155",fontSize:13}}>
+                  {otherName} hasn't added their income yet.<br/>
+                  <span style={{fontSize:11,marginTop:6,display:"block",color:"#1e3a5f"}}>They can log in and add it from their own account.</span>
                 </div>
-              ))}
-              {/* Add row with preset dropdown */}
-              <div style={{display:"flex",gap:8,padding:"10px 18px",borderTop:"1px solid #1e3a5f",background:"#070d1a",flexWrap:"wrap"}}>
-                <select id="wifeIncPreset"
-                  style={{background:"#0f1f38",color:"#a78bfa",border:"1px solid #1e3a5f",borderRadius:8,padding:"7px 10px",fontFamily:"inherit",fontSize:12,cursor:"pointer",flexShrink:0}}
-                  onChange={e=>{
-                    if(e.target.value==="custom") return
-                    setWifeInc(p=>[...p,{id:Date.now(),name:e.target.value,amount:0}])
-                    e.target.value="custom"
-                  }}>
-                  <option value="custom">+ Pick or type below</option>
-                  <option value="Monthly Salary">Monthly Salary</option>
-                  <option value="Barnbidrag (Child Benefit)">Barnbidrag (Child Benefit)</option>
-                  <option value="Child Support">Child Support</option>
-                  <option value="Housing Benefit (Bostadsbidrag)">Housing Benefit</option>
-                  <option value="Social Benefit">Social Benefit</option>
-                  <option value="Freelance / Side Income">Freelance / Side Income</option>
-                  <option value="Pension">Pension</option>
-                  <option value="Other Income">Other Income</option>
-                </select>
-                <input id="wifeIncCustom" placeholder="Or type custom name…"
-                  style={{flex:1,minWidth:100,background:"#0a1628",border:"1px dashed #1e3a5f",borderRadius:8,padding:"7px 10px",fontFamily:"inherit",fontSize:12,color:"#94a3b8",outline:"none"}}
-                  onKeyDown={e=>{
-                    if(e.key!=="Enter") return
-                    const nm=e.target.value.trim(); if(!nm) return
-                    setWifeInc(p=>[...p,{id:Date.now(),name:nm,amount:0}])
-                    e.target.value=""
-                  }}/>
-                <button onClick={()=>{
-                    const nm=document.getElementById("wifeIncCustom").value.trim(); if(!nm) return
-                    setWifeInc(p=>[...p,{id:Date.now(),name:nm,amount:0}])
-                    document.getElementById("wifeIncCustom").value=""
-                  }}
-                  style={{background:"#a78bfa",color:"#fff",border:"none",borderRadius:8,padding:"7px 14px",fontFamily:"inherit",fontSize:12,fontWeight:600,cursor:"pointer",flexShrink:0}}>+ Add</button>
-              </div>
+              ) : <>
+                <div style={{display:"grid",gridTemplateColumns:"1fr 150px",gap:8,padding:"8px 18px",background:"#070d1a",borderBottom:"1px solid #1e3a5f"}}>
+                  {["Description","Amount"].map((h,i)=>(
+                    <div key={i} style={{fontSize:10,fontWeight:600,color:"#334155",textAlign:i===1?"right":"left"}}>{h}</div>
+                  ))}
+                </div>
+                {wifeInc.map((inc,idx)=>(
+                  <div key={inc.id||idx} style={{display:"grid",gridTemplateColumns:"1fr 150px",gap:8,alignItems:"center",padding:"10px 18px",borderBottom:"1px solid #0a1628",opacity:0.85}}>
+                    <span style={{fontSize:13,color:"#cbd5e1"}}>{inc.name}</span>
+                    <div style={{textAlign:"right",fontFamily:"'DM Mono',monospace",fontSize:13,color:"#a78bfa",fontWeight:600}}>
+                      {fmt(inc.amount)}
+                    </div>
+                  </div>
+                ))}
+              </>}
               <div style={{padding:"12px 18px",display:"flex",justifyContent:"space-between",background:"#130a2a"}}>
                 <span style={{fontWeight:700,color:"#a78bfa"}}>{otherName}'s Total</span>
                 <span style={{fontWeight:700,color:"#a78bfa",fontFamily:"'DM Mono',monospace",fontSize:16}}>{fmt(totalWife)}</span>
@@ -526,13 +549,13 @@ export default function BudgetApp({ householdId, userId }) {
         {/* EXPENSES */}
         {tab==="expenses"&&<>
           {CAT_META.map(cat=>{
-            const items=expenses[cat.id]||[]
+            const items=(expenses[cat.id]||[]).filter(Boolean)
             const sp=items.reduce((s,i)=>s+i.amount,0)
             const pa=items.filter(i=>i.paid).reduce((s,i)=>s+i.amount,0)
-            const open=openCat===cat.id
+            const open=openCats.has(cat.id)
             return(
               <div key={cat.id} style={{background:"#0f1f38",border:"1px solid #1e3a5f",borderRadius:14,marginBottom:10,overflow:"hidden"}}>
-                <div className="cat-hdr" onClick={()=>setOpen(open?null:cat.id)}
+                <div className="cat-hdr" onClick={()=>setOpenCats(prev=>{const next=new Set(prev); open?next.delete(cat.id):next.add(cat.id); return next})}
                   style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"13px 18px",background:open?"#0d1a30":"transparent"}}>
                   <div style={{display:"flex",alignItems:"center",gap:8}}>
                     <span style={{fontSize:17}}>{cat.icon}</span>
@@ -548,28 +571,28 @@ export default function BudgetApp({ householdId, userId }) {
                   </div>
                 </div>
                 {open&&<>
-                  <div style={{display:"grid",gridTemplateColumns:"1fr 120px 120px 80px 28px",gap:6,padding:"7px 18px",background:"#070d1a",borderTop:"1px solid #1e3a5f"}}>
-                    {["Item","Budget (kr)","Amount (kr)","Paid?",""].map((h,i)=>(
-                      <div key={i} style={{fontSize:10,fontWeight:600,color:"#334155",textAlign:i>0?"right":"left"}}>{h}</div>
-                    ))}
-                  </div>
+
                   {items.map((it,idx)=>(
-                    <div key={it.id||idx} className="row" style={{display:"grid",gridTemplateColumns:"1fr 120px 120px 80px 28px",gap:6,alignItems:"center",padding:"9px 18px",borderTop:"1px solid #0a1628"}}>
+                    <div key={it.id||idx} className="row" style={{display:"flex",alignItems:"center",gap:10,padding:"10px 18px",borderTop:"1px solid #0a1628"}}>
                       <input value={it.name} onChange={e=>updItem(cat.id,idx,"name",e.target.value)}
-                        style={{background:"transparent",border:"none",outline:"none",fontFamily:"inherit",fontSize:13,color:"#cbd5e1"}}/>
-                      <div style={{background:"#070d1a",border:"1px solid #1e3a5f",borderRadius:6,padding:"4px 7px",display:"flex",gap:3,alignItems:"center"}}>
-                        <span style={{color:"#1e3a5f",fontSize:10}}>{currSymbol}</span>
-                        <NInput value={it.budget} onChange={v=>updItem(cat.id,idx,"budget",v)}/>
-                      </div>
-                      <div style={{background:"#070d1a",border:"1px solid #1e3a5f",borderRadius:6,padding:"4px 7px",display:"flex",gap:3,alignItems:"center"}}>
-                        <span style={{color:"#1e3a5f",fontSize:10}}>{currSymbol}</span>
+                        style={{flex:1,minWidth:0,background:"transparent",border:"none",outline:"none",fontFamily:"inherit",fontSize:13,color:"#e2e8f0"}}/>
+                      <div style={{display:"flex",alignItems:"center",background:"#070d1a",border:"1px solid #1e3a5f",borderRadius:8,padding:"5px 10px",width:130,flexShrink:0}}>
                         <NInput value={it.amount} onChange={v=>updItem(cat.id,idx,"amount",v)}/>
+                        <span style={{color:"#334155",fontSize:11,marginLeft:4,flexShrink:0}}>{currSymbol}</span>
                       </div>
-                      <button className="paid-btn" onClick={()=>updItem(cat.id,idx,"paid",!it.paid)}
-                        style={{background:it.paid?"#052e16":"#2d0a0f",color:it.paid?"#10b981":"#f43f5e",border:`1px solid ${it.paid?"#10b981":"#f43f5e"}44`}}>
-                        {it.paid?"✓ Paid":"Unpaid"}
+                      <button onClick={()=>updItem(cat.id,idx,"paid",!it.paid)}
+                        style={{flexShrink:0,width:80,padding:"5px 0",border:"none",borderRadius:8,cursor:"pointer",fontFamily:"inherit",fontSize:12,fontWeight:700,
+                          background:it.paid?"#052e16":"#1a1a2e",
+                          color:it.paid?"#10b981":"#64748b",
+                          boxShadow:it.paid?"0 0 0 1px #10b98155":"0 0 0 1px #334155"}}>
+                        {it.paid ? "✓ Paid" : "Unpaid"}
                       </button>
-                      <button onClick={()=>delItem(cat.id,idx)} title="Remove item" style={{background:"#2d0a0f",border:"1px solid #f43f5e44",borderRadius:6,color:"#f43f5e",cursor:"pointer",fontSize:14,padding:"2px 7px",fontWeight:700,lineHeight:1,transition:"all .15s"}} onMouseOver={e=>e.target.style.background="#4c0519"} onMouseOut={e=>e.target.style.background="#2d0a0f"}>×</button>
+                      <button onClick={()=>delItem(cat.id,idx)}
+                        style={{flexShrink:0,width:28,height:28,background:"transparent",border:"1px solid #1e3a5f",borderRadius:6,color:"#475569",cursor:"pointer",fontSize:14,fontWeight:700,display:"flex",alignItems:"center",justifyContent:"center"}}
+                        onMouseOver={e=>{e.currentTarget.style.background="#2d0a0f";e.currentTarget.style.color="#f43f5e";e.currentTarget.style.borderColor="#f43f5e44"}}
+                        onMouseOut={e=>{e.currentTarget.style.background="transparent";e.currentTarget.style.color="#475569";e.currentTarget.style.borderColor="#1e3a5f"}}>
+                        ×
+                      </button>
                     </div>
                   ))}
                   <div style={{display:"flex",gap:6,padding:"9px 18px",borderTop:"1px solid #1e3a5f",background:"#070d1a"}}>
@@ -650,11 +673,11 @@ export default function BudgetApp({ householdId, userId }) {
 }
 
 function defaultMyIncome() {
-  return [{id:1,name:"Monthly Salary",amount:0},{id:2,name:"Side / Freelance Income",amount:0}]
+  return []
 }
 function defaultWifeInc() {
   return [
-    {id:1,name:"Barnbidrag (Child Benefit)",amount:1250},
+    {id:1,name:"Barnbidrag (Child Benefit)",amount:0},
     {id:2,name:"Child Support",amount:0},
     {id:3,name:"Housing Benefit (Bostadsbidrag)",amount:0},
     {id:4,name:"Social Benefit",amount:0},
@@ -662,16 +685,17 @@ function defaultWifeInc() {
 }
 function defaultExpenses() {
   return {
-    housing:       [{id:1,name:"Rent / Mortgage",budget:0,amount:0,paid:false},{id:2,name:"Home Insurance",budget:0,amount:0,paid:false}],
-    car:           [{id:1,name:"Car Loan / Lease",budget:0,amount:0,paid:false},{id:2,name:"Fuel",budget:0,amount:0,paid:false}],
-    subscriptions: [{id:1,name:"Netflix/Streaming",budget:0,amount:0,paid:false},{id:2,name:"Phone Plan",budget:0,amount:0,paid:false}],
-    groceries:     [{id:1,name:"Groceries",budget:0,amount:0,paid:false},{id:2,name:"Restaurants",budget:0,amount:0,paid:false}],
-    utilities:     [{id:1,name:"Electricity",budget:0,amount:0,paid:false},{id:2,name:"Internet",budget:0,amount:0,paid:false}],
-    loans:         [{id:1,name:"Personal Loan",budget:0,amount:0,paid:false},{id:2,name:"Credit Card",budget:0,amount:0,paid:false}],
-    entertainment: [{id:1,name:"Going Out",budget:0,amount:0,paid:false},{id:2,name:"Hobbies",budget:0,amount:0,paid:false}],
-    medical:       [{id:1,name:"Doctor / Dentist",budget:0,amount:0,paid:false},{id:2,name:"Pharmacy",budget:0,amount:0,paid:false}],
-    savings:       [{id:1,name:"Monthly Savings",budget:0,amount:0,paid:false},{id:2,name:"Investments",budget:0,amount:0,paid:false}],
-    social:        [{id:1,name:"Allocated from Benefits",budget:0,amount:0,paid:false}],
-    other:         [{id:1,name:"Clothing",budget:0,amount:0,paid:false},{id:2,name:"Miscellaneous",budget:0,amount:0,paid:false}],
+    housing:       [{id:1,name:"Rent / Mortgage",amount:0,paid:false},{id:2,name:"Car Garage / Parking",amount:0,paid:false}],
+    car:           [{id:1,name:"Fuel",amount:0,paid:false},{id:2,name:"Car Loan / Lease",amount:0,paid:false},{id:3,name:"Road Tax",amount:0,paid:false}],
+    insurance:     [{id:1,name:"Home Insurance",amount:0,paid:false},{id:2,name:"Car Insurance",amount:0,paid:false},{id:3,name:"Unionen",amount:0,paid:false},{id:4,name:"Akademikassa",amount:0,paid:false},{id:5,name:"Personal Insurance",amount:0,paid:false}],
+    subscriptions: [{id:1,name:"Netflix / Streaming",amount:0,paid:false},{id:2,name:"Spotify",amount:0,paid:false},{id:3,name:"Phone Plan",amount:0,paid:false},{id:4,name:"Phone Installment",amount:0,paid:false}],
+    groceries:     [{id:1,name:"Groceries",amount:0,paid:false},{id:2,name:"Restaurants / Takeaway",amount:0,paid:false}],
+    utilities:     [{id:1,name:"Electricity",amount:0,paid:false},{id:2,name:"Internet",amount:0,paid:false},{id:3,name:"Water / Heating",amount:0,paid:false}],
+    loans:         [{id:1,name:"Personal Loan",amount:0,paid:false},{id:2,name:"Credit Card",amount:0,paid:false},{id:3,name:"IKEA Installment",amount:0,paid:false},{id:4,name:"Store Installment",amount:0,paid:false}],
+    school:        [{id:1,name:"School Fee",amount:0,paid:false},{id:2,name:"After-school Activities",amount:0,paid:false},{id:3,name:"Books / Supplies",amount:0,paid:false}],
+    entertainment: [{id:1,name:"Going Out",amount:0,paid:false},{id:2,name:"Hobbies",amount:0,paid:false}],
+    medical:       [{id:1,name:"Doctor / Dentist",amount:0,paid:false},{id:2,name:"Pharmacy",amount:0,paid:false}],
+    savings:       [{id:1,name:"Monthly Savings",amount:0,paid:false},{id:2,name:"Investments",amount:0,paid:false}],
+    other:         [{id:1,name:"Clothing",amount:0,paid:false},{id:2,name:"Miscellaneous",amount:0,paid:false}],
   }
 }
